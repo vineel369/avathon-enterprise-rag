@@ -11,7 +11,7 @@ This project is built for the **Avathon Senior AI Engineer hiring challenge** us
 - **UI:** Streamlit conversational chatbot
 - **Orchestration:** LangChain + LangGraph
 - **Vector DB:** Qdrant
-- **Retrieval:** Dense + BM25 + Reciprocal Rank Fusion (RRF) + reranking
+- **Retrieval:** BGE ONNX dense search with fixed v1 chunks at 384/64 and reranking disabled
 - **LLM gateway:** LiteLLM Proxy
 - **Generation:** pinned stable Gemini Flash primary, pinned Groq-hosted fallback for retryable interactive failures
 - **Semantic cache:** Valkey, with authorization and version scoping
@@ -22,9 +22,9 @@ The goal is to build a simple, robust, measurable, and production-minded RAG sys
 
 ### Current implementation status
 
-Documentation synchronized on **2026-10-27**. Phase-3 chunk generation and the structure-v2 repair are complete; Phase 4 has not started. Full-corpus size/overlap/model selection experiments remain pending.
+Documentation synchronized on **2026-12-14**. Full-corpus indexing, development retrieval, the two reranker comparisons, and all 100 held-out answerable retrieval queries are complete. See the [final retrieval decision](#final-retrieval-decision-2026-12-14) and [held-out results](#held-out-dense-retrieval-results).
 
-Phase 1 provides the runtime scaffold. Phase 2 adds a reproducible TechQA download, corpus inspection, separate QA manifest, and frozen development/test question IDs. Phase 3 implements versioned source-only chunk generation and an unscored staged experiment plan. The app still does not answer questions; embeddings, indexing, retrieval-based model/chunking selection, generation, caching, and Langfuse instrumentation follow in later phases.
+Phase 1 provides the runtime scaffold. Phase 2 adds a reproducible TechQA download, corpus inspection, separate QA manifests, and frozen question IDs. Phase 3 implements versioned source-only chunk generation. Phase 4 adds batch embedding, indexing, retrieval, and evaluation commands. The Streamlit app is a scaffold. Generation, caching, and Langfuse instrumentation remain planned.
 
 To inspect the scaffold locally, install Docker Engine with Compose, copy `.env.example` to `.env`, and replace the `CHANGE_ME` values with private credentials. The Gemini key is required for actual gateway requests. Then run:
 
@@ -59,7 +59,7 @@ The split targets are 100 answerable development questions, 100 held-out answera
 
 Run `python -m scripts.data_preparation.show_qa_examples` after preparation to preview records `TRAIN_Q000`, `TRAIN_Q001`, and `TRAIN_Q002` with their answerability labels and a short gold-context excerpt. These previews are for human inspection only. If raw files already exist, the preparation script reuses them and records their SHA-256 hashes; verify their provenance before claiming a pinned dataset run.
 
-The planned batch ingestion entry point is `docker compose run --rm rag-app python -m scripts.indexing.ingest`; this module and Qdrant/BM25 indexing are not implemented yet. Phase-3 chunk generation is available below. Initial TechQA preparation remains a separate batch command without a task broker.
+Dense batch entry points are `scripts.indexing.build_embeddings` and `scripts.indexing.index_qdrant` (see Phase 4 below). The combined `scripts.indexing.ingest` entry point and BM25 remain planned. Phase-3 chunk generation is available below. Initial TechQA preparation remains a separate batch command without a task broker.
 
 ---
 
@@ -349,7 +349,7 @@ Only the **384/64 full-corpus configuration** has been generated for the three a
 | Size comparison | 256, 384, 480 tokens; overlap held at 64 | 384 baseline generated; 256/480 full-corpus artifacts not generated |
 | Overlap comparison | 32, 64, 96 tokens at the strongest development-selected size | 64 baseline generated; alternate-overlap full-corpus artifacts not generated |
 | Longer context | 768 / 1,024-token targets with 64 overlap, for surviving compatible models | Planned; requires model screening and input-limit validation |
-| Gemini dimensions | 768 / 1,536 / 3,072 dimensions on identical chunks and queries | Planned; no embeddings generated |
+| Gemini dimensions | 768 / 1,536 / 3,072 dimensions on identical chunks and queries | Dimension probes passed; full-corpus quality comparison pending |
 
 The builder's configurable parameters and small smoke tests do not mean that full-corpus sweeps have already run. Each future size/overlap configuration gets its own configuration ID and leaves the current artifacts intact. Select the final combination on development questions against the full corpus, then freeze it before held-out evaluation. Source preservation, zero truncation, and construction diagnostics do not establish retrieval quality; Phase 4 must measure source Recall@5, Precision@5, MRR, and actual chunk evidence coverage.
 
@@ -550,3 +550,170 @@ Every major design choice should answer:
 The project optimizes for:
 
 > **Simple architecture + measurable experiments + explicit trade-offs + honest error analysis + reproducibility**
+
+
+## Phase 4: free embedding and dense retrieval commands
+
+Install `requirements.txt` for the quantized BGE ONNX runtime, Qdrant and evaluation. Install `requirements-local-models.txt` only for the optional PyTorch BGE/Qwen/Jina adapters. The Docker build defaults to ONNX; enable optional adapters with `--build-arg INSTALL_TORCH_EMBEDDINGS=true`. Quantized ONNX BGE has its own pinned artifact/revision/checksum and vector space; it is not assumed quality-equivalent to float32 BGE.
+
+```powershell
+# Real local inference; successful batches resume automatically with the same settings.
+python -m scripts.indexing.download_models --models bge qwen jina
+python -m scripts.indexing.probe_embeddings --model bge --runtime onnx --sample-size 8
+python -m scripts.indexing.build_embeddings --model bge --runtime onnx --threads 4 --batch-size 8
+
+# Compact, frozen model screen: 50 development questions, 50 gold sources, 5,002 chunks.
+# Screening results select feasible finalists; they are not full-corpus final metrics.
+python -m scripts.indexing.build_model_screen_subset --controls config/model_screen_subset_50q.json
+python -m scripts.indexing.build_embeddings --chunks-dir data/processed/techqa/model_screen_subsets/5b5bd090d9c486904896 --model bge --runtime onnx --threads 4 --batch-size 8
+
+# Standard free synchronous API only; user confirmed billing disabled and allowed public corpus/dev export.
+# Key is loaded locally from GEMINI_API_KEY or ignored .env; never printed.
+python -m scripts.indexing.build_embeddings --model gemini --dimensions 768 --free-tier-confirmed --batch-size 100 --request-budget 10
+
+# Restart Docker/Qdrant after embedding generation. Substitute the actual completed run ID.
+docker compose up -d qdrant
+python -m scripts.indexing.index_qdrant --embedding-dir data/indexes/embeddings/RUN_ID
+python -m scripts.indexing.dense_retrieval --embedding-dir data/indexes/embeddings/RUN_ID --model bge --runtime onnx --threads 4 --question "How do I resolve a connection error?"
+python -m scripts.evaluation.run_evaluation --embedding-dir data/indexes/embeddings/RUN_ID --model bge --runtime onnx --threads 4
+python -m scripts.evaluation.compare_dense
+python -m unittest discover -s tests -v
+```
+
+For container jobs use the `ingestion` profile and `embedding-job` service, with `--url http://qdrant:6333` for index/search/evaluation. The provider key is passed only to the batch service. Choose the same model/runtime/dimensions/thread settings when generating and querying a vector space. Local adapters use pinned revisions and model tokenizers; overflowing inputs fail rather than silently truncate. Gemini uses a conservative 8,000-byte formatted-input bound. Synchronous `batchEmbedContents` returns separate vectors; it is distinct from the excluded paid asynchronous Batch API. HTTP 429 stops immediately; committed vectors remain reusable. Account token/day limits still apply regardless of output dimensions or client RPM.
+
+Embedding outputs live in `data/indexes/embeddings/<20-character-run-id>/`: `config.json`, atomic `report.json`, and `vectors.sqlite3` (float32 vectors keyed by original chunk ID and input hash). Qdrant receives deterministic UUID point IDs plus original chunk IDs, source metadata and text. Partial caches cannot be indexed or scored. Run IDs include corpus/chunk hashes, pinned model/runtime, formatting, dimensions and relevant package versions. Changing a vector space creates a separate cache and collection; it never appends incompatible vectors.
+
+`config/dense_experiment.json` freezes exact-search candidate limits (100, expanding to 1,000 for five unique sources), common 480-token query prefixes, a 2,048-token context budget, and a deterministic 20-query evidence sample. Source Precision/Recall@1/3/5 use the existing RAGAS ID metrics. MRR is bounded by the returned unique-source ranking. The evaluator defaults to development. The explicit `--held-out` mode validates the frozen full-corpus dense configuration and writes its results to a separate directory.
+
+`config/model_screen_subset_50q.json` defines the compact first-stage benchmark. It deterministically selects one question for each of 50 unique gold sources from the frozen 100-question development manifest, includes all 247 resulting gold chunks, and adds source-document-level distractors by filename family and document-size bucket. Its generated artifact `5b5bd090d9c486904896` contains 5,002 chunks and preserves every selected gold source. The active comparison candidates are BGE, Qwen, and Jina; Gemini is excluded after free-tier HTTP 429 made screening throughput impractical. The 50 selected IDs, source IDs, parent-manifest checksum, seed, and selection policy are stored alongside the artifact. A screening cache or score must never be reported as a full-corpus result; the selected finalist still advances to full-corpus confirmation before final chunking/model selection.
+
+Verified checkpoint, 2026-11-16: 24 tests passed before the compact-screen additions. The earlier 98,241-chunk fixed-v1 BGE cache was paused at 7,120 vectors and retained for later full-corpus confirmation. The active BGE ONNX job targets the 5,002-chunk compact screen. Qdrant is running with a persistent named volume. Gemini probes passed at 768/1,536/3,072 dimensions; its first real 100-chunk batch was persisted, then HTTP 429 stopped the next request. Reports and operational probes are under `results/phase4/`; partial/probe outputs are never quality scores. No final model or chunking choice exists yet.
+
+### Frozen 50-question development screen
+
+All three complete 5,002-vector caches were indexed in separate persistent Qdrant collections and scored against the same frozen 50 questions and source relevance judgments. Evaluation used exact dense search, 100 initial candidate chunks with expansion up to 1,000 for five unique sources, and a 2,048-token context budget. Each model used its pinned query encoder. No queries were truncated.
+
+| Model | Collection | Recall@5 | Precision@5 | MRR | Mean latency | P95 latency |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| BGE ONNX | `techqa_5b455ca88438c77e1104` | 0.98 | 0.196 | 0.9033 | 0.240 s | 0.509 s |
+| Jina | `techqa_0a0af9c0954d27cf7945` | 0.92 | 0.184 | 0.7957 | 0.367 s | 0.630 s |
+| Qwen | `techqa_a53350dc78b4e04271f6` | 0.92 | 0.184 | 0.8535 | 1.554 s | 2.792 s |
+
+MRR uses the ranked unique sources within the bounded dense candidates. These are screening results on the compact corpus, not full-corpus or held-out results. The model-screen audit files contain preliminary diagnostics; the later 50-question chunking audits have completed judgments. Full summaries and per-query records are in `results/phase4/<run-id>/summary.json` and `per_query.jsonl`, using the run IDs in the collection names. Gemini remains excluded.
+
+### Screening comparison and finalist
+
+The same development manifest hash, 50 question IDs, gold source IDs, corpus subset, and retrieval controls were verified across all three runs. Each query returned 100 candidate chunks and was scored over unique source IDs. The reported MRR cutoff is the ranked unique sources within those 100 chunks; it is not MRR@5. Latency measures warm per-query embedding plus exact Qdrant retrieval on the same local CPU and four-thread model settings. Model loading is excluded.
+
+| Model | Recall@5 | Precision@5 | MRR | Mean / P95 latency | Warm encoder RSS increase | Qdrant collection disk size |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| BGE ONNX | 0.98 | 0.196 | 0.9033 | 0.240 / 0.509 s | 419.2 MiB | 328.4 MiB |
+| Jina | 0.92 | 0.184 | 0.7957 | 0.367 / 0.630 s | 519.3 MiB | 328.4 MiB |
+| Qwen | 0.92 | 0.184 | 0.8535 | 1.554 / 2.792 s | 2365.8 MiB | 360.4 MiB |
+
+Memory is the process RSS increase from a fresh Python interpreter to one warmed query, measured separately for each pinned CPU encoder at four threads with the same sample query. It excludes Qdrant's shared server memory and is a warm snapshot, not peak memory during loading or corpus embedding. Disk size is the recursive size of each collection directory inside the persistent Qdrant volume, measured after all indexes were built. It includes payload, metadata, and storage overhead.
+
+BGE ONNX is the sole embedding screening finalist. Its Recall@5 leads by 0.06, exceeding the configured 0.01 absolute tie tolerance, and it also leads Precision@5 and MRR with lower query latency, encoder memory, and collection size. This choice applies to the compact screen only. The strategy and size comparisons below selected fixed v1 at 384/64. See the full-corpus results and final decision below.
+
+### Compact chunking strategy screen
+
+With BGE ONNX fixed at a 384-token target and 64-token overlap, the three strategies were evaluated on the same 1,025 selected sources and 50 frozen development questions. The development manifest and retrieval controls match across all runs. Each evidence audit contains 50 completed judgments with review notes.
+
+| Strategy | Chunks | Recall@5 | Precision@5 | MRR | Audited evidence coverage |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Fixed v1 | 5,002 | 0.98 | 0.196 | 0.903 | 42/50 |
+| Recursive v1 | 5,668 | 0.96 | 0.192 | 0.914 | 42/50 |
+| Structure-aware v2 | 5,232 | 0.94 | 0.188 | 0.892 | 39/50 |
+
+The source-level MRR cutoff is the ranked unique sources within 100 candidate chunks. Fixed v1 leads Recall@5 and Precision@5, while recursive v1 has a small MRR lead and equal audited evidence coverage. Fixed v1 was selected for the compact size and overlap screens given its retrieval quality and the available local compute. The selection is recorded in `config/chunk_screen_selection.json`. Per-query results and audit judgments are in `results/phase4/<run-id>/`, with fixed `5b455ca88438c77e1104`, recursive `563ec5aa69e973590672`, and structure-aware `f02270eaaafda3f977d8`. This table reports compact development results. Full-corpus results appear below.
+
+### Fixed v1 compact size screen
+
+BGE ONNX indexed and evaluated the 256/64 and 480/64 variants against the same 1,025 selected sources and 50 frozen development questions as the existing 384/64 baseline. All three runs have matching development manifest hashes, question IDs, gold source IDs, and retrieval controls. Exact dense search used the same 2,048-token context budget; each run completed 50/50 queries without truncation.
+
+| Target tokens / overlap | Qdrant points | Recall@5 | Precision@5 | MRR | Audited evidence support | Mean / P95 query latency |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 256 / 64 | 7,996 | 0.98 | 0.196 | 0.9082 | 34/50 (68%) | 0.244 / 0.516 s |
+| 384 / 64 | 5,002 | 0.98 | 0.196 | 0.9033 | 42/50 (84%) | 0.240 / 0.509 s |
+| 480 / 64 | 3,959 | 0.96 | 0.192 | 0.9213 | 43/50 (86%) | 0.292 / 0.699 s |
+
+MRR is over the ranked unique sources returned within the bounded candidate set, not MRR@5. The evidence audit judged all 50 references against each run's packed passages under the same 2,048-token budget; partial support was marked unsupported. The 256-token passages often cut off CVSS vectors or procedure endings. The 480-token run supports one more reference than 384/64, with lower source Recall@5 and higher latency. **BGE ONNX + fixed v1, 384-token target, 64-token overlap** is selected as the compact development-screen baseline, recorded in `config/chunk_screen_selection.json`. No alternate-overlap iterations are planned. The full-corpus baseline chunk artifact already contains 98,241 chunks from 28,477 ready documents with zero truncation. Its BGE ONNX SQLite cache and persistent Qdrant collection now contain all 98,241 vectors; see the full-corpus development result and final decision below. The 256 and 480 run IDs are `13f677016b80cc2632a3` and `624ba8e5d4b610a79dbc`; each run's `evidence_audit_50.jsonl` and `summary.json` are in `results/phase4/<run-id>/`. These are compact development-screen scores, not full-corpus or held-out results.
+
+### Full-corpus BGE development confirmation (2026-12-09)
+
+The complete fixed-v1 384/64 BGE ONNX cache was indexed in the persistent Qdrant volume as `techqa_5048e25fc593545dcbf1`. Qdrant reported green status and an exact count of **98,241 points** (768-dimensional cosine vectors). The collection directory occupies **485.6 MiB**. The frozen full-corpus development run scored all **100 answerable questions**; no held-out questions were used.
+
+| Scope | Questions | Recall@5 | Precision@5 | MRR | Mean / P95 query latency | Evidence support |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Full corpus | 100 | 0.66 | 0.132 | 0.5442 | 2.459 / 2.843 s | 12/20 audited (60%) |
+| Same 50 compact-screen questions, searched over full corpus | 50 | 0.72 | 0.144 | 0.5735 | 2.401 s mean | — |
+| Compact 5,002-chunk screen | 50 | 0.98 | 0.196 | 0.9033 | 0.240 / 0.509 s | 42/50 |
+
+MRR uses ranked unique sources within the bounded exact-dense candidate set, not MRR@5. The retrieval protocol uses 100 candidate chunks, expands to at most 1,000 when needed for five unique sources, and packs a 2,048-token context. Full-corpus latency is warm per-question query encoding plus Qdrant search on the local CPU with four encoder threads; it excludes model loading. One of the 100 query prefixes was truncated. A separate fresh-process, four-thread warm query measured **419.6 MiB** of encoder RSS increase; a post-run Qdrant container snapshot was **1.112 GiB**. These are snapshots, not peak memory during indexing or query evaluation. Collection disk size was measured recursively inside the persistent Docker volume after indexing.
+
+The 20-question evidence audit is a deterministic SHA-256 sample of the 100 frozen development IDs, using seed `phase4-development-v1`. Reviewers judged whether the saved packed passages support all material claims in the reference answer; partial support is insufficient. The 100 saved contexts are in `evidence_audit.jsonl`, and the completed sample judgments are in `evidence_audit_sample_20.jsonl` under `results/phase4/5048e25fc593545dcbf1/`; `summary.json` and `per_query.jsonl` contain metrics and individual outcomes. Exact answer containment is only a diagnostic.
+
+The same 50 questions fell from 0.98 Recall@5 on the compact screen to 0.72 against the full corpus. This is a material retrieval-quality drop. It limits the strength of the quality claim and is retained in the interview-project results.
+
+### Frozen interview-project configuration and improvement opportunities
+
+**Project decision (2026-12-09):** BGE ONNX, fixed v1 chunking, 384-token target and 64-token overlap are frozen as the project's embedding and chunking configuration. The selection rests on the controlled compact model, strategy, and size comparisons plus the completed full-corpus development measurement. The full-corpus result is weaker than the compact result, so this is a pragmatic project choice rather than a claim that 384/64 is the global optimum. The exact selection and full-corpus run IDs are recorded in `config/chunk_screen_selection.json`. No further embedding, chunk-size, or overlap iterations are planned for this interview project. The held-out set was reserved for evaluation after this choice was frozen.
+
+Potential improvements, **not implemented or credited as measured gains**:
+
+1. Inspect the development queries that lost their gold source when moving from 5,002 to 98,241 chunks. Separate source-ranking misses from cases where the correct source is retrieved but the relevant passage falls outside the 2,048-token packed context.
+2. Add a lexical/BM25 channel and fuse it with dense retrieval. Exact error codes, APAR/CVE IDs, commands, and version strings in technical support questions may benefit from lexical matching. Measure source Recall@5, evidence support, and latency on development data before claiming a gain.
+3. Test whether limiting the number of chunks per source makes room for more relevant documents. The completed top-20 reranker comparison below provides a reference for quality and latency.
+4. Review long-reference and truncated-query failures. Improve passage selection or context packing only if a later project iteration allows it; retain the current 384/64 chunk boundaries for this interview submission.
+5. Audit ambiguous or incomplete relevance labels and reference answers. Report label limitations separately from retrieval failures; never edit judgments based on held-out outcomes.
+
+Any later system variant should be versioned and evaluated separately. Held-out evaluation, if run, is a one-time assessment of this frozen project configuration rather than a tuning round.
+
+<!-- reranker-results:start -->
+### Full-corpus top-20 reranker comparison
+
+Both reranker variants use the same 100 frozen development questions and the existing 98,241-point BGE ONNX collection with fixed v1 at 384/64. Each reranker scores the first 20 dense chunks. The remaining chunks keep dense order, then source IDs are deduplicated for scoring and context is packed with the original 2,048-token budget.
+
+| Variant | Recall@5 | Precision@5 | MRR | Mean / P95 query time | Mean / P95 rerank time | Warm reranker RSS increase | Exact answer containment |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Dense baseline | 0.66 | 0.132 | 0.5442 | 2.459 / 2.843 s | — | — | 9/20 |
+| GTE ModernBERT Base (quantized ONNX) | 0.67 | 0.134 | 0.5724 | 37.844 / 115.493 s | 34.749 / 112.878 s | 176.0 MiB | 11/20 |
+| BGE Reranker Base (FP32 ONNX) | 0.66 | 0.132 | 0.5481 | 26.765 / 70.438 s | 24.205 / 67.078 s | 1258.2 MiB | 8/20 |
+
+- **GTE ModernBERT Base (quantized ONNX).** The top 20 dense chunks contained 80% of labeled sources on average. Recall@5 improved on 7 questions and declined on 6. The live dense ranking matched the saved ranking on 100/100 questions. During this run, dense retrieval alone averaged 3.095 s with P95 7.853 s.
+  The latency aggregate includes 8 queries saved before the process resumed.
+- The two live runs had identical ordered top-20 dense chunks on 100/100 questions.
+- **BGE Reranker Base (FP32 ONNX).** The top 20 dense chunks contained 80% of labeled sources on average. Recall@5 improved on 5 questions and declined on 5. The live dense ranking matched the saved ranking on 100/100 questions. During this run, dense retrieval alone averaged 2.560 s with P95 3.567 s.
+
+MRR uses unique sources from the full bounded dense candidate list. Query latency includes encoding, Qdrant retrieval and reranking, and excludes model loading, context packing and generation. Reranker timings use CPU ONNX Runtime with four threads per encoder, batches of four pairs and a 512-token pair limit. Warm RSS increase is a process snapshot after loading and warming the reranker. Both variants reuse the same Qdrant index.
+
+The exact answer containment column uses the same 20 development questions as the dense evidence audit. It measures literal overlap in packed passages. The dense manual evidence audit remains 12/20. Reranker evidence support requires separate judgment of the saved contexts. The comparison covers development questions.
+
+Reproduce with `python -m scripts.evaluation.evaluate_reranker --reranker gte` or `--reranker bge` after making the pinned model files available under `data/models/rerank/`. Per-query scores, model provenance and sampled contexts are in `results/phase4/5048e25fc593545dcbf1/rerank/`.
+
+Model artifacts: [GTE ModernBERT Base quantized ONNX (Apache 2.0)](https://huggingface.co/Alibaba-NLP/gte-reranker-modernbert-base/blob/204bdd4d405882a9e8ca9452c223fc49f02e8451/onnx/model_quantized.onnx) and [BGE Reranker Base ONNX (MIT)](https://huggingface.co/BAAI/bge-reranker-base/blob/5804651/onnx/model.onnx).
+<!-- reranker-results:end -->
+
+**Development findings.** Quantized GTE improved Recall@5 by 1 percentage point and MRR by 0.0282. It improved Recall@5 on seven questions and reduced it on six. BGE Reranker Base tied dense retrieval on Recall@5 and Precision@5 and gained 0.0039 MRR. At the tested depth of 20 chunks, the reranking step alone added 34.7 seconds per query on average for GTE and 24.2 seconds for BGE on the local CPU. GTE used less additional warm process memory. These results show the cost of the small ranking gains on this machine.
+
+### Final retrieval decision (2026-12-14)
+
+The interview demo uses **dense retrieval with BGE ONNX and fixed v1 chunking at 384 tokens with 64-token overlap**. Reranking is disabled. This choice was frozen before held-out scoring. On the development set, GTE added one percentage point of Recall@5, while BGE Reranker Base tied the dense baseline. The measured CPU latency favored dense retrieval for the interactive demo.
+
+### Held-out dense retrieval results
+
+The frozen configuration scored all **100 held-out answerable questions** against the same 98,241-point Qdrant collection. The evaluator used exact cosine search, the original candidate limits and 2,048-token context budget, and four CPU threads for query encoding. Query latency includes encoding and search. No held-out query needed truncation.
+
+| Split | Questions | Recall@1 / @3 / @5 | Precision@1 / @3 / @5 | MRR | Mean / P95 latency |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Development, full corpus | 100 | 0.44 / 0.60 / 0.66 | 0.440 / 0.200 / 0.132 | 0.5442 | 2.459 / 2.843 s |
+| Held-out answerable, full corpus | 100 | 0.45 / 0.62 / 0.64 | 0.450 / 0.207 / 0.128 | 0.5508 | 2.531 / 3.226 s |
+
+MRR uses ranked unique sources within the bounded dense candidate list. The run saved context for a deterministic 20-question evidence sample. Manual evidence support, generation faithfulness, and abstention on the 20 held-out unanswerable questions remain unmeasured.
+
+Run configuration, per-query scores, and the summary are in `results/phase4/5048e25fc593545dcbf1/held_out/`. The command used for this run was:
+
+```powershell
+python -m scripts.evaluation.run_evaluation --embedding-dir data/indexes/embeddings/5048e25fc593545dcbf1 --model bge --runtime onnx --threads 4 --held-out
+```

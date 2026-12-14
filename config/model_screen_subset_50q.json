@@ -1,0 +1,17 @@
+{
+  "version": "2",
+  "name": "fixed-v1-50-question-development-model-screen",
+  "parent_chunk_configuration_id": "d116966770a2af165b87",
+  "selection_split": "development_answerable",
+  "development_question_count": 50,
+  "target_chunk_count": 5000,
+  "embedding_candidates": ["bge", "qwen", "jina"],
+  "excluded_candidates": {
+    "gemini": "Excluded from the compact screen after free-tier HTTP 429 prevented practical resumable throughput."
+  },
+  "seed": "phase4-fixed-v1-50q-screen-v1",
+  "preserve_complete_source_documents": true,
+  "gold_source_policy": "select_one_deterministic_question_per_unique_gold_source_and_include_all_its_gold_sources",
+  "distractor_policy": "deterministic_round_robin_by_filename_family_and_document_chunk_bucket",
+  "bucket_edges": [1, 2, 4, 8, 16]
+}

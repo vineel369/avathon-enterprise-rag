@@ -1,0 +1,12 @@
+{
+  "version": "1",
+  "name": "fixed-v1-development-model-screen",
+  "parent_chunk_configuration_id": "d116966770a2af165b87",
+  "selection_split": "development_answerable",
+  "target_chunk_count": 10000,
+  "seed": "phase4-fixed-v1-screen-v1",
+  "preserve_complete_source_documents": true,
+  "gold_source_policy": "include_all_gold_document_ids_from_frozen_development_manifest",
+  "distractor_policy": "deterministic_round_robin_by_filename_family_and_document_chunk_bucket",
+  "bucket_edges": [1, 2, 4, 8, 16]
+}

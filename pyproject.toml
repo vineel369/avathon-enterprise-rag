@@ -6,5 +6,21 @@ readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "streamlit==1.50.0",
+    "ragas==0.4.3",
+    "instructor==1.17.0",
+    "openai==2.54.0",
+    "pydantic==2.12.5",
+    "langchain==0.3.30",
+    "langchain-core==0.3.86",
+    "langchain-community==0.3.31",
+    "langchain-openai==0.3.35",
     "tokenizers==0.22.1",
+    "qdrant-client==1.15.1",
+    "psutil==7.2.2",
+    "huggingface-hub==0.36.2",
+    "onnxruntime==1.31.1",
+    "numpy==2.4.6",
 ]
+
+[project.optional-dependencies]
+local-models = ["torch==2.14.1", "transformers==4.57.6"]

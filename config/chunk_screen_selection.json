@@ -1,0 +1,51 @@
+{
+  "status": "project_configuration_frozen",
+  "model": "BAAI/bge-base-en-v1.5",
+  "runtime": "onnxruntime",
+  "strategy": "fixed",
+  "strategy_version": "1",
+  "target_tokens": 384,
+  "overlap_tokens": 64,
+  "selected_embedding_run_id": "5b455ca88438c77e1104",
+  "source_selection_subset_id": "5b5bd090d9c486904896",
+  "development_question_count": 50,
+  "basis": {
+    "fixed_recall_at_5": 0.98,
+    "recursive_recall_at_5": 0.96,
+    "structure_v2_recall_at_5": 0.94,
+    "fixed_evidence_supported": 42,
+    "recursive_evidence_supported": 42,
+    "structure_v2_evidence_supported": 39,
+    "evidence_judgments_per_strategy": 50,
+    "same_development_manifest_and_retrieval_controls": true
+  },
+  "size_candidates": [256, 384, 480],
+  "size_comparison_overlap_tokens": 64,
+  "size_selection_basis": {
+    "recall_at_5": {"256": 0.98, "384": 0.98, "480": 0.96},
+    "precision_at_5": {"256": 0.196, "384": 0.196, "480": 0.192},
+    "evidence_supported_out_of_50": {"256": 34, "384": 42, "480": 43},
+    "mean_query_latency_seconds": {"256": 0.243593, "384": 0.240496, "480": 0.292334},
+    "decision": "384/64 retains the best source recall and precision, substantially improves evidence support over 256/64, and avoids the recall and latency tradeoff of 480/64"
+  },
+  "overlap_screen": "excluded_by_user_decision_keep_64_tokens",
+  "full_corpus_embedding_run_id": "5048e25fc593545dcbf1",
+  "full_corpus_confirmation": {
+    "status": "development_evaluated_with_quality_limitation",
+    "questions": 100,
+    "points": 98241,
+    "recall_at_5": 0.66,
+    "precision_at_5": 0.132,
+    "mrr_bounded_unique_sources": 0.5441689134240921,
+    "sampled_evidence_supported": 12,
+    "sampled_evidence_total": 20,
+    "same_50_questions_full_corpus_recall_at_5": 0.72,
+    "same_50_questions_compact_recall_at_5": 0.98
+  },
+  "selection_scope": "interview_project_baseline; quality limitation documented; no further model, chunk-size, or overlap iterations planned",
+  "retrieval_protocol_config": "config/dense_experiment.json",
+  "retrieval_mode": "dense",
+  "reranking_enabled": false,
+  "frozen_before_held_out": true,
+  "held_out_evaluation": "answerable_dense_retrieval_complete"
+}

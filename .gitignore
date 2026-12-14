@@ -9,6 +9,7 @@ __pycache__/
 data/raw/
 data/processed/
 data/indexes/
+data/models/
 data/tokenizers/
 data/.tmp/
 data/.test-tmp/

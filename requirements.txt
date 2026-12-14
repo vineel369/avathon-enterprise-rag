@@ -13,3 +13,10 @@ langchain-openai==0.3.35
 
 # Pinned fast tokenizer for reproducible Phase-3 chunk boundaries.
 tokenizers==0.22.1
+
+# Free local embedding inference and local Qdrant client (Phase 4).
+qdrant-client==1.15.1
+psutil==7.2.2
+huggingface-hub==0.36.2
+onnxruntime==1.31.1
+numpy==2.4.6

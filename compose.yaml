@@ -84,6 +84,22 @@ services:
       timeout: 5s
       retries: 10
 
+  embedding-job:
+    profiles: ["ingestion"]
+    build: .
+    command: ["python", "-m", "scripts.indexing.build_embeddings", "--help"]
+    environment:
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      QDRANT_URL: http://qdrant:6333
+    volumes:
+      - ./data:/app/data
+      - ./results:/app/results
+    depends_on:
+      qdrant:
+        condition: service_started
+    healthcheck:
+      disable: true
+
 volumes:
   qdrant_data:
   postgres_data:

@@ -1,0 +1,15 @@
+{
+  "version": "1",
+  "split": "development_answerable",
+  "query_head_tokens": 480,
+  "context_token_budget": 2048,
+  "candidate_chunks": 100,
+  "max_candidate_chunks": 1000,
+  "source_k": [1, 3, 5],
+  "exact_search": true,
+  "quality_tie_tolerance_absolute_recall5": 0.01,
+  "evidence_audit_size": 20,
+  "evidence_audit_seed": "phase4-development-v1",
+  "final_selection_allowed": false,
+  "evaluation_tokenizer": "data/tokenizers/bge-base-en-v1.5/a5beb1e3e68b9ab74eb54cfd186867f64f240e1a/tokenizer.json"
+}

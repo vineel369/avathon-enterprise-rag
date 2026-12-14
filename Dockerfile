@@ -6,8 +6,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     STREAMLIT_SERVER_HEADLESS=true
 
 WORKDIR /app
-COPY requirements.txt ./
-RUN python -m pip install --no-cache-dir -r requirements.txt
+ARG INSTALL_TORCH_EMBEDDINGS=false
+COPY requirements.txt requirements-local-models.txt ./
+RUN python -m pip install --no-cache-dir -r requirements.txt \
+    && if [ "$INSTALL_TORCH_EMBEDDINGS" = "true" ]; then python -m pip install --no-cache-dir -r requirements-local-models.txt; fi
 RUN groupadd --gid 10001 app \
     && useradd --uid 10001 --gid app --home-dir /home/app --create-home --shell /usr/sbin/nologin --no-log-init app \
     && mkdir -p /app/data /app/results \
