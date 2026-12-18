@@ -24,16 +24,53 @@ The goal is to build a simple, robust, measurable, and production-minded RAG sys
 
 Documentation synchronized on **2026-12-14**. Full-corpus indexing, development retrieval, the two reranker comparisons, and all 100 held-out answerable retrieval queries are complete. See the [final retrieval decision](#final-retrieval-decision-2026-12-14) and [held-out results](#held-out-dense-retrieval-results).
 
-Phase 1 provides the runtime scaffold. Phase 2 adds a reproducible TechQA download, corpus inspection, separate QA manifests, and frozen question IDs. Phase 3 implements versioned source-only chunk generation. Phase 4 adds batch embedding, indexing, retrieval, and evaluation commands. The Streamlit app is a scaffold. Generation, caching, and Langfuse instrumentation remain planned.
+The Streamlit demo answers standalone questions using the frozen dense Qdrant collection and the LiteLLM gateway. Each displayed claim includes a source number, and the Sources panel shows its document filename and the verified excerpt. The app abstains when the evidence is insufficient or citations fail validation. Gateway failures are reported separately. Caching, persistent conversations, and Langfuse instrumentation remain planned.
 
-To inspect the scaffold locally, install Docker Engine with Compose, copy `.env.example` to `.env`, and replace the `CHANGE_ME` values with private credentials. The Gemini key is required for actual gateway requests. Then run:
+#### Run the local answer demo
+
+Install Docker Engine with Compose and make the pinned BGE ONNX weights, tokenizer, index metadata, and 98,241-point Qdrant collection available as described below. Copy `.env.example` to `.env` for a fresh setup. Set a URL-safe PostgreSQL password, a locally generated `LITELLM_MASTER_KEY` beginning with `sk-`, a stable random `LITELLM_SALT_KEY`, and a Google AI Studio `GEMINI_API_KEY` with access to Gemini 3.5 Flash-Lite. Use a free-tier project if you want to avoid provider charges.
+
+Start the gateway and its database.
 
 ```bash
-docker compose config --quiet
-docker compose up --build
+docker compose up -d --wait --wait-timeout 1200 qdrant llm-gateway
 ```
 
-Open `http://localhost:8501` for the placeholder app. Qdrant, PostgreSQL, LiteLLM, and Valkey are wired in Compose, but the Phase 1 app does not call them. Langfuse Cloud settings are accepted through environment variables; tracing begins when the application workflow is implemented. No credentials should be committed.
+Open [the local LiteLLM admin UI](http://localhost:4000/ui), sign in with the master key, and create a virtual key restricted to the `support-primary` model. Store that virtual key as `LITELLM_API_KEY` in `.env`. LiteLLM is self-hosted. The gateway uses the Google key upstream, and Streamlit uses only the LiteLLM virtual key.
+
+On first startup, LiteLLM applies its database migrations before serving requests. The readiness check gives that process time to finish. Streamlit waits for the gateway to become healthy.
+
+```bash
+docker compose up -d --build rag-app
+```
+
+Open [Streamlit](http://localhost:8501). Questions and retrieved passage text are sent to the configured generation provider. Citation checks confirm that quoted excerpts are present in the supplied documents. Semantic faithfulness and abstention accuracy require separate evaluation.
+
+#### Historical local generator experiments
+
+The demo uses Gemini for generation. The local Qwen generators were retired after the tests below. BGE ONNX and Qdrant still handle retrieval locally.
+
+The CPU run used four llama.cpp threads and one request slot. Qdrant, LiteLLM, and llama.cpp were active, and the Streamlit test ran with a warmed BGE encoder. Times cover the Streamlit submission through retrieval, generation, and rendering. Docker memory is the sampled container usage. Streamlit memory is the test process RSS, including its BGE encoder.
+
+| Question | Qwen outcome | Response time | Peak llama.cpp memory | Peak Streamlit RSS |
+|---|---|---:|---:|---:|
+| TechQA question about `nco_confpack -export` | Abstained despite available evidence | 41.8 s | 603.4 MiB | 556.1 MiB |
+| Out-of-scope banana bread question | Correctly abstained with zero citations | 39.9 s | 607.7 MiB | 544.8 MiB |
+
+Both requests returned HTTP 200 through the experimental route. The cited-answer case failed again after simplifying the prompt, even though the top retrieved passage from `swg21672071.txt` contained the cause. The report is saved in `results/local-generation/qwen35-08b-smoke.json`.
+
+#### Qwen3.5-2B comparison
+
+The 2B Q4_K_M [weights](https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/blob/f6d5376be1edb4d416d56da11e5397a961aca8ae/Qwen3.5-2B-Q4_K_M.gguf) loaded with the 0.8B server stopped. Windows reported 1,159 MiB available after model load. The same retrieval settings, generator prompt, and two evaluation questions were used.
+
+| Model | Cited-answer question | Abstention question | Sampled peak llama.cpp RAM, cited / abstention |
+|---|---|---|---:|
+| 0.8B Q4_K_M | Incorrect abstention, 41.8 s | Correct abstention, 39.9 s | 603.4 / 607.7 MiB |
+| 2B Q4_K_M | Correct answer with a verified citation to `swg21672071.txt`, 198.0 s | Gateway request timed out, 382.1 s through Streamlit | 1,248.3 / 1,233.9 MiB |
+
+The 2B run used a 360-second generation deadline after the original 120-second attempt timed out. Times include retrieval and rendering, so the end-to-end time can exceed that deadline. The 2B abstention case produced a service error and has no scored abstention outcome. The lowest observed available Windows RAM was 213.3 MiB with 2B versus 848.2 MiB with 0.8B. Streamlit plus the BGE encoder peaked at 540.4 MiB RSS in the 2B run and 556.1 MiB in the 0.8B run.
+
+The two reports are saved under `results/local-generation/` as `qwen35-08b-smoke.json` and `qwen35-2b-smoke-timeout-360s.json`.
 
 The pinned Python version is 3.11. `requirements.txt` now pins Streamlit and the RAGAS 0.4.3 evaluation stack, including the compatible pre-1.0 LangChain and Pydantic versions required by that RAGAS release. Later phases will pin their added retrieval and application packages. For a local run without Docker, install that manifest and run `python -m streamlit run app/streamlit_app.py`.
 
