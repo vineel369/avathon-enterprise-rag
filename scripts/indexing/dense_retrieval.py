@@ -40,6 +40,7 @@ class DenseRetriever:
         max_candidates=1000,
         min_sources=5,
         exact=True,
+        timeout=None,
     ):
         from qdrant_client import models
 
@@ -56,6 +57,7 @@ class DenseRetriever:
                 limit=limit,
                 with_payload=True,
                 search_params=models.SearchParams(exact=exact),
+                timeout=timeout,
             ).points
             sources = list(
                 dict.fromkeys(point.payload["source_id"] for point in points)

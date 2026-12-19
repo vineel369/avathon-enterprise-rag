@@ -42,8 +42,10 @@ services:
     command: ["--config", "/app/config.yaml", "--port", "4000"]
     environment:
       GEMINI_API_KEY: ${GEMINI_API_KEY:?Set GEMINI_API_KEY}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
       LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:?Set LITELLM_MASTER_KEY}
       LITELLM_SALT_KEY: ${LITELLM_SALT_KEY:?Set LITELLM_SALT_KEY}
+      DISABLE_SCHEMA_UPDATE: ${LITELLM_DISABLE_SCHEMA_UPDATE:-false}
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
     volumes:
       - ./config/litellm.yaml:/app/config.yaml:ro

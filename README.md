@@ -13,7 +13,7 @@ This project is built for the **Avathon Senior AI Engineer hiring challenge** us
 - **Vector DB:** Qdrant
 - **Retrieval:** BGE ONNX dense search with fixed v1 chunks at 384/64 and reranking disabled
 - **LLM gateway:** LiteLLM Proxy
-- **Generation:** pinned stable Gemini Flash primary, pinned Groq-hosted fallback for retryable interactive failures
+- **Generation:** Gemini 3.5 Flash-Lite primary, Groq-hosted Qwen 3.8 27B fallback for retryable interactive failures
 - **Semantic cache:** Valkey, with authorization and version scoping
 - **Conversation storage:** PostgreSQL
 - **Deployment:** Docker / Docker Compose
@@ -36,9 +36,11 @@ Start the gateway and its database.
 docker compose up -d --wait --wait-timeout 1200 qdrant llm-gateway
 ```
 
-Open [the local LiteLLM admin UI](http://localhost:4000/ui), sign in with the master key, and create a virtual key restricted to the `support-primary` model. Store that virtual key as `LITELLM_API_KEY` in `.env`. LiteLLM is self-hosted. The gateway uses the Google key upstream, and Streamlit uses only the LiteLLM virtual key.
+Open [the local LiteLLM admin UI](http://localhost:4000/ui), sign in with the master key, and create a virtual key restricted to `support-primary` and `support-fallback`. Store that virtual key as `LITELLM_API_KEY` in `.env`. For an existing installation, edit the existing application key to grant those two model aliases. Streamlit uses this virtual key for both providers.
 
 On first startup, LiteLLM applies its database migrations before serving requests. The readiness check gives that process time to finish. Streamlit waits for the gateway to become healthy.
+
+For an existing database with completed migrations on the same pinned LiteLLM image, setting `LITELLM_DISABLE_SCHEMA_UPDATE=true` in `.env` avoids repeating migrations at each startup. Keep migrations enabled for a new database or image upgrade until the required migrations complete.
 
 ```bash
 docker compose up -d --build rag-app
@@ -500,7 +502,77 @@ Planned features:
 
 All generative-model calls pass through LiteLLM Proxy. The interactive application uses a pinned stable Gemini Flash model as primary and a pinned compatible Groq-hosted model only for retryable failures such as rate limiting, timeouts, connection failures, or provider `5xx` responses.
 
-Fallback is not used for invalid requests, authentication failures, guardrail blocks, or evidence-based abstention. Scored evaluation fixes one provider and disables fallback so results remain attributable and reproducible. Every request records the requested alias, actual provider/model, fallback reason, latency, and token usage.
+The selected primary alias `support-primary` routes to `gemini/gemini-3.5-flash-lite`. The selected secondary alias `support-fallback` routes to Groq's [Qwen 3.8 27B](https://console.groq.com/docs/model/qwen/qwen3.8-27b) (`groq/qwen/qwen3.8-27b`). Obtain a key from the [Groq API Keys page](https://console.groq.com/keys), use an account with free-tier access, and set `GROQ_API_KEY` in the project's private `.env` file. Recreate the gateway after setting or rotating the key.
+
+```bash
+docker compose up -d --wait --wait-timeout 1200 llm-gateway
+```
+
+The application makes the fallback decision based on the exception returned by LiteLLM, then calls the second alias through the same gateway. Both attempts have a 30-second provider timeout, with automatic retries disabled. The allowlist covers timeouts, connection errors, HTTP 408, HTTP 429 and HTTP 5xx. Invalid requests, authentication failures, guardrail blocks, and evidence-based abstention end the request on the primary route. The fallback also stops after one attempt. Scored evaluation uses the isolated `evaluation-judge` alias without fallback. Generation logs include the requested alias, response model, fallback reason, latency, and token usage when returned by the provider.
+
+The fallback test suite uses the real OpenAI client against simulated LiteLLM responses. It covers a rate limit, a timeout, a provider error, an abstention, rejected requests, failed fallback, and fixed-provider mode.
+
+The selected live configuration was verified with the existing Streamlit virtual key. The primary request used Gemini through the live gateway. In the other three cases the test client injected the primary failure locally and forwarded the single fallback request to the live LiteLLM/Qwen route, using the same question and evidence. The gateway's model registry confirmed that `support-fallback` maps to Qwen 3.8 27B.
+
+| Verification case | Model route used | Observed result | Fallback reason | Result |
+| --- | --- | --- | --- | --- |
+| Normal primary request, `TRAIN_Q297` | Gemini | Cited answer (`swg21695676.txt`) | None | Pass |
+| Primary HTTP 429, `TRAIN_Q297` | Qwen 3.8 27B | Cited answer (`swg21695676.txt`) | `rate_limit` | Pass |
+| Primary timeout, `TRAIN_Q297` | Qwen 3.8 27B | Cited answer (`swg21695676.txt`) | `timeout` | Pass |
+| Primary HTTP 503, `DEV_Q219` with insufficient evidence | Qwen 3.8 27B | Abstention | `http_503` | Pass |
+
+The live smoke test results are in `results/generation-screen/final-fallback-smoke.json`. All four offline fallback regression tests also passed. The application key remains scoped to `support-primary` and `support-fallback`; the evaluation key is scoped to the four fixed evaluation routes.
+
+### Generator fallback development screen
+
+The comparison candidates were Gemini 3.5 Flash-Lite (primary), GPT-OSS 20B (former fallback), GPT-OSS 120B and Qwen 3.8 27B (selected fallback). The development screen uses the same previously audited 20 answerable questions and all 20 development unanswerable questions, with the frozen full-corpus BGE ONNX dense retrieval and 2,048-token context budget. Each candidate receives the identical packed passages and answer prompt. Reranking and generation fallback are disabled during scoring. The held-out questions are excluded.
+
+Use `GROQ_API_KEY` for the three hosted Groq routes and a scoped `GENERATION_EVAL_API_KEY` for the four evaluation routes (`support-primary`, `evaluation-groq-20b`, `evaluation-groq-120b`, `evaluation-groq-qwen-27b`). GPT-OSS 20B has a dedicated evaluation alias so historical comparisons can be replayed after the production fallback moved to Qwen. The preparation command is `python -m scripts.evaluation.compare_generators --prepare`. Run each model separately with `python -m scripts.evaluation.compare_generators --model <model>` using `gemini`, `gpt-oss-20b`, `gpt-oss-120b` or `qwen-27b`; refresh the aggregate with the same module without arguments. Artifacts are saved in `results/generation-screen/`.
+
+The completed screen processed 160 model-question pairs and manually reviewed all 69 delivered answers. **Final generation configuration: Gemini 3.5 Flash-Lite as primary and Qwen 3.8 27B (`groq/qwen/qwen3.8-27b`) as the Groq fallback.** The selected retrieval configuration is BGE ONNX, dense retrieval, fixed v1 at 384 tokens with 64-token overlap, with reranking disabled.
+
+The evidence audit retains the original TechQA answerable/unanswerable labels and separately judges whether the frozen passages can support a substantive answer. The existing answerable audit found 12/20 with sufficient evidence. Manual review of the 20 dataset-unanswerable contexts found 6/20 with sufficient evidence despite the dataset label. Thus 18/40 contexts have sufficient evidence and 22/40 do not. Per-question judgments for the latter review are recorded in `results/generation-screen/unanswerable-evidence-audit.json`. Delivered answers were manually judged against the question, reference where available, and cited passages in `answer-quality-audit.json`. An evidence-appropriate outcome is a correct and grounded answer or a justified abstention; the latter requires insufficient retrieved evidence. Validation-triggered abstentions are a subset of abstentions.
+
+| Model | Answered / 40 | Abstained / 40 | Correct / answered | Faithful / answered | Correct and grounded | Justified abstentions | Evidence-appropriate / 40 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Gemini 3.5 Flash-Lite | 18 | 22 | 13/18 | 16/18 | 13 | 19 | 32 (80.0%) |
+| GPT-OSS 20B | 20 | 20 | 11/20 | 11/20 | 8 | 15 | 23 (57.5%) |
+| GPT-OSS 120B | 15 | 25 | 7/15 | 7/15 | 6 | 15 | 21 (52.5%) |
+| Qwen 3.8 27B | 16 | 24 | 9/16 | 10/16 | 8 | 16 | 24 (60.0%) |
+
+| Model | Dataset group | Processed | Answered | Abstained | Justified abstentions | Missed evidence | Validation-triggered abstentions | Final errors |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Gemini 3.5 Flash-Lite | Answerable | 20 | 12 | 8 | 7 | 1 | 1 | 0 |
+| Gemini 3.5 Flash-Lite | Unanswerable | 20 | 6 | 14 | 12 | 2 | 1 | 0 |
+| GPT-OSS 20B | Answerable | 20 | 12 | 8 | 6 | 2 | 4 | 0 |
+| GPT-OSS 20B | Unanswerable | 20 | 8 | 12 | 9 | 3 | 7 | 0 |
+| GPT-OSS 120B | Answerable | 20 | 8 | 12 | 7 | 5 | 8 | 0 |
+| GPT-OSS 120B | Unanswerable | 20 | 7 | 13 | 8 | 5 | 8 | 0 |
+| Qwen 3.8 27B | Answerable | 20 | 10 | 10 | 5 | 5 | 4 | 0 |
+| Qwen 3.8 27B | Unanswerable | 20 | 6 | 14 | 11 | 3 | 4 | 0 |
+
+| Model | First-attempt errors | First-attempt success | Retry requests | Recovered questions | Final errors | Mean / P95 first attempt (s) | Mean / P95 final outcome (s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Gemini 3.5 Flash-Lite | 12 | 70.0% | 16 | 12 | 0 | 7.44 / 15.03 | 7.39 / 17.04 |
+| GPT-OSS 20B | 6 | 85.0% | 13 | 6 | 0 | 5.07 / 8.79 | 5.10 / 9.72 |
+| GPT-OSS 120B | 4 | 90.0% | 5 | 4 | 0 | 5.81 / 9.17 | 5.94 / 10.49 |
+| Qwen 3.8 27B | 0 | 100.0% | 0 | 0 | 0 | 4.58 / 8.54 | 4.58 / 8.54 |
+
+Latency measures each gateway generation attempt excluding retrieval, pacing and retry backoff. First-attempt latency uses the common protocol; final-outcome latency uses the last successful response for each question. Gemini's initial errors were provider HTTP 503 responses; GPT-OSS errors included invalid JSON and incomplete responses. GPT-OSS 20B's final unresolved question (`TRAIN_Q468`) recovered as an abstention only on retry five with strict JSON schema, low reasoning effort and a larger completion budget. This separately logged diagnostic recovery was a missed-evidence abstention. All final outcomes are service-error-free; first-attempt errors and retry effort remain visible.
+
+Qwen had the best Groq evidence-appropriate outcome rate, the lowest mean and P95 generation latency, and zero first-attempt errors. Its lead over GPT-OSS 20B is one question on this development screen, so the reliability advantage supports the choice. Gemini retains the highest audited outcome rate; the fallback does not reach primary model quality on these cases. The screen is a compact development result with no held-out generation evaluation.
+
+On the low-memory Windows host, `scripts/evaluation/resume_generator_screen.ps1` resumes context preparation and generator evaluation, verifies the database migration history, creates the scoped evaluation key if necessary, and temporarily stops Qdrant once the passages have been saved. It restores Qdrant on exit. The context and model JSONL checkpoints allow interrupted work to resume.
+
+Retryable generation failures (provider 5xx, timeouts, connection or rate-limit failures, invalid JSON and incomplete responses) receive up to two additional attempts with backoff. The original prompt, question, passages, model alias and decoding settings are reused. The per-model `*-retries.jsonl` ledger preserves each failed attempt and its replacement, and the model's main JSONL retains a single current outcome per question. The summary includes first-attempt errors, recovered cases, retry requests, and remaining errors. Use `-WaitForPreviousRun` when queuing a resume while a comparison is active.
+
+To recover remaining transient or formatting failures, `-MaxRetries 4` permits two further attempts per question while preserving earlier results. On the third or fourth retry, incomplete or invalid JSON responses may use a 4,096-token completion allowance instead of 1,800, with the same prompt and retrieval context. The recovery setting is recorded in each response and the retry ledger; retain first-attempt metrics for strict comparisons. The runner also requests Windows system-required execution for its lifetime to prevent automatic idle sleep. It releases that request on exit.
+
+An optional final diagnostic retry, `-MaxRetries 5`, uses Groq strict JSON schema and low reasoning effort for a persistent GPT-OSS formatting failure, keeping the question and passages identical. The table reports first-attempt metrics and the final recovery outcome separately. See [Groq Structured Outputs](https://console.groq.com/docs/structured-outputs) and [Groq API reference](https://console.groq.com/docs/api-reference).
+
+```bash
+python -m unittest discover -s tests -p test_answer_fallback.py -v
+```
 
 Provider API keys remain in the gateway environment; the application receives a restricted gateway credential and has no direct provider path.
 

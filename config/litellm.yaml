@@ -3,6 +3,28 @@ model_list:
     litellm_params:
       model: gemini/gemini-3.5-flash-lite
       api_key: os.environ/GEMINI_API_KEY
+      timeout: 30
+  - model_name: support-fallback
+    litellm_params:
+      model: groq/qwen/qwen3.8-27b
+      api_key: os.environ/GROQ_API_KEY
+      timeout: 30
+  # Dedicated fixed-provider evaluation routes preserve historical model comparisons.
+  - model_name: evaluation-groq-20b
+    litellm_params:
+      model: groq/openai/gpt-oss-20b
+      api_key: os.environ/GROQ_API_KEY
+      timeout: 30
+  - model_name: evaluation-groq-120b
+    litellm_params:
+      model: groq/openai/gpt-oss-120b
+      api_key: os.environ/GROQ_API_KEY
+      timeout: 30
+  - model_name: evaluation-groq-qwen-27b
+    litellm_params:
+      model: groq/qwen/qwen3.8-27b
+      api_key: os.environ/GROQ_API_KEY
+      timeout: 30
   # Fixed alias used only by scored RAGAS evaluation; no runtime fallback.
   - model_name: evaluation-judge
     litellm_params:

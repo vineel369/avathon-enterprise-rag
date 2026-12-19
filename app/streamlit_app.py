@@ -19,6 +19,8 @@ def render_turn(question, answer):
     with st.chat_message("user"):
         st.text(question)
     with st.chat_message("assistant"):
+        if answer.fallback_reason and answer.generation_model:
+            st.caption("Answered using the Groq fallback." if answer.status == "answered" else "Groq fallback used.")
         if answer.status == "service_error":
             st.error(answer.text)
         elif answer.status == "abstained":
